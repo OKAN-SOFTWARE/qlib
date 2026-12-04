@@ -14,6 +14,7 @@ class DataHealthChecker:
     """Checks a dataset for data completeness and correctness. The data will be converted to a pd.DataFrame and checked for the following problems:
     - any of the columns ["open", "high", "low", "close", "volume"] are missing
     - any data is missing
+    - any duplicate or out-of-order dates
     - any step change in the OHLCV columns is above a threshold (default: 0.5 for price, 3 for volume)
     - any factor is missing
     """
@@ -134,6 +135,41 @@ class DataHealthChecker:
             logger.info(f"✅ There are no missing data.")
             return None
 
+    def check_date_integrity(self) -> Optional[pd.DataFrame]:
+        """Report repeated timestamps and dates that decrease in source order."""
+        findings = []
+        csv_date_format = "mixed" if int(pd.__version__.split(".", 1)[0]) >= 2 else None
+        for filename, df in self.data.items():
+            if isinstance(df.index, pd.MultiIndex) and {"instrument", "datetime"}.issubset(df.index.names):
+                date_groups = (
+                    (instrument, group.index.get_level_values("datetime"))
+                    for instrument, group in df.groupby(level="instrument", sort=False)
+                )
+            elif "date" in df.columns:
+                dates = pd.to_datetime(
+                    pd.Index(df["date"], dtype="string"), format=csv_date_format, errors="coerce", utc=True
+                )
+                date_groups = [(filename, dates)]
+            else:
+                continue
+
+            for instrument, dates in date_groups:
+                dates = dates.dropna()
+                duplicate_dates = dates.duplicated().sum()
+                out_of_order = not dates.is_monotonic_increasing
+                if duplicate_dates or out_of_order:
+                    findings.append(
+                        {
+                            "instruments": instrument,
+                            "duplicate_dates": duplicate_dates,
+                            "out_of_order": out_of_order,
+                        }
+                    )
+
+        if findings:
+            return pd.DataFrame(findings).set_index("instruments")
+        return None
+
     def check_large_step_changes(self) -> Optional[pd.DataFrame]:
         """Check if there are any large step changes above the threshold in the OHLCV columns."""
         result_dict = {
@@ -219,12 +255,14 @@ class DataHealthChecker:
 
     def check_data(self):
         check_missing_data_result = self.check_missing_data()
+        check_date_integrity_result = self.check_date_integrity()
         check_large_step_changes_result = self.check_large_step_changes()
         check_required_columns_result = self.check_required_columns()
         check_missing_factor_result = self.check_missing_factor()
         check_features_dir_case_result = self.check_features_dir_lowercase()
         if (
             check_missing_data_result is not None
+            or check_date_integrity_result is not None
             or check_large_step_changes_result is not None
             or check_required_columns_result is not None
             or check_missing_factor_result is not None
@@ -238,6 +276,9 @@ class DataHealthChecker:
             if isinstance(check_missing_data_result, pd.DataFrame):
                 logger.warning(f"There is missing data.")
                 print(check_missing_data_result)
+            if isinstance(check_date_integrity_result, pd.DataFrame):
+                logger.warning("Duplicate or out-of-order dates were found.")
+                print(check_date_integrity_result)
             if isinstance(check_large_step_changes_result, pd.DataFrame):
                 logger.warning(f"The OHLCV column has large step changes.")
                 print(check_large_step_changes_result)

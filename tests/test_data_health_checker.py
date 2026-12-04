@@ -29,6 +29,74 @@ def write_csv(directory, data, filename="sample.csv"):
     pd.DataFrame(data).to_csv(directory / filename, index=False)
 
 
+@pytest.mark.parametrize(
+    ("dates", "expected"),
+    [
+        (["2026-01-01", "2026-01-01", "2026-01-02"], (1, False)),
+        (["2026-01-02", "2026-01-01"], (0, True)),
+        (["20260101", "2026-01-01", None, "2026-01-02"], (1, False)),
+    ],
+)
+def test_csv_dates_report_duplicates_and_order_separately(checker_class, tmp_path, dates, expected):
+    write_csv(tmp_path, {"date": dates})
+    checker = checker_class(csv_path=str(tmp_path))
+
+    result = checker.check_date_integrity()
+
+    assert tuple(result.loc["sample.csv"]) == expected
+
+
+def test_qlib_dates_are_checked_per_instrument(checker_class, tmp_path):
+    checker = checker_class(csv_path=str(tmp_path))
+    index = pd.MultiIndex.from_arrays(
+        [
+            ["CLEAN_A", "DUPLICATE", "UNSORTED", "CLEAN_B"] * 2,
+            pd.to_datetime(
+                [
+                    "2026-01-02",
+                    "2026-01-01",
+                    "2026-01-02",
+                    "2026-01-01",
+                    "2026-01-03",
+                    "2026-01-01",
+                    "2026-01-01",
+                    "2026-01-02",
+                ]
+            ),
+        ],
+        names=["instrument", "datetime"],
+    )
+    checker.data = {"dataset": pd.DataFrame(index=index)}
+
+    result = checker.check_date_integrity()
+
+    assert set(result.index) == {"DUPLICATE", "UNSORTED"}
+    assert tuple(result.loc["DUPLICATE"]) == (1, False)
+    assert tuple(result.loc["UNSORTED"]) == (0, True)
+
+
+def test_date_issues_alone_trigger_summary(checker_class, tmp_path, capsys):
+    write_csv(
+        tmp_path,
+        {
+            "date": ["20260101", "20260101"],
+            "open": [10, 10],
+            "high": [11, 11],
+            "low": [9, 9],
+            "close": [10, 10],
+            "volume": [100, 100],
+            "factor": [1, 1],
+        },
+    )
+
+    checker_class(csv_path=str(tmp_path)).check_data()
+
+    output = capsys.readouterr().out
+    assert "Summary of data health check" in output
+    assert "duplicate_dates" in output
+    assert "sample.csv" in output
+
+
 def test_csv_mode_does_not_require_qlib_dir(checker_class, tmp_path):
     write_csv(tmp_path, {"open": [10], "high": [11], "low": [9], "close": [10], "volume": [100], "factor": [1]})
 
